@@ -344,6 +344,89 @@ with tab2:
         # 날짜순으로 정렬
         past_due_alerts = sorted(past_due_alerts, key=lambda x: x.get('date', ''))
         with st.expander(f"🚨 미처리 콜 알림 ({len(past_due_alerts)}건)"):
+            # 과거 미처리 콜 일괄 완료 처리 버튼 추가
+            if st.button("🔥 오늘 이전의 모든 미시행 콜을 완료(✅) 처리하기", use_container_width=True):
+                today_str = today_obj.strftime("%Y-%m-%d")
+                batch = db.batch()
+                count = 0
+                
+                # 1. 기존 내원 환자 해피콜 처리
+                patients_ref = db.collection("patients").stream()
+                for doc in patients_ref:
+                    pat = doc.to_dict()
+                    next_alert = pat.get("next_alert_date")
+                    if next_alert and next_alert < today_str:
+                        doc_id = f"{pat['chart_no']}_{next_alert}_visit_happy"
+                        if call_status_map.get(doc_id, 0) == 0:
+                            doc_ref = db.collection("call_status").document(doc_id)
+                            batch.set(doc_ref, {
+                                "chart_no": pat['chart_no'],
+                                "name": pat['name'],
+                                "alert_date": next_alert,
+                                "call_type": "visit_happy",
+                                "status": 1,
+                                "updated_at": firestore.SERVER_TIMESTAMP
+                            }, merge=True)
+                            count += 1
+                            if count % 400 == 0:
+                                batch.commit()
+                                batch = db.batch()
+                                
+                # 2. 한약 처방 관련 해피콜/내원콜 처리
+                cutoff_date = (today_obj - timedelta(days=60)).strftime("%Y-%m-%d")
+                pres_ref = db.collection("prescriptions").where("prescription_date", ">=", cutoff_date).stream()
+                for doc in pres_ref:
+                    pres = doc.to_dict()
+                    h_date = pres.get("happy_call_date")
+                    v_date = pres.get("visit_call_date")
+                    name = pres.get("name")
+                    chart_no = pres.get("chart_no")
+                    
+                    if h_date and h_date < today_str:
+                        doc_id_h = f"{chart_no}_{h_date}_herb_happy"
+                        if call_status_map.get(doc_id_h, 0) == 0:
+                            doc_ref = db.collection("call_status").document(doc_id_h)
+                            batch.set(doc_ref, {
+                                "chart_no": chart_no,
+                                "name": name,
+                                "alert_date": h_date,
+                                "call_type": "herb_happy",
+                                "status": 1,
+                                "updated_at": firestore.SERVER_TIMESTAMP
+                            }, merge=True)
+                            count += 1
+                            if count % 400 == 0:
+                                batch.commit()
+                                batch = db.batch()
+                                
+                    if v_date and v_date < today_str:
+                        doc_id_v = f"{chart_no}_{v_date}_visit_call"
+                        if call_status_map.get(doc_id_v, 0) == 0:
+                            doc_ref = db.collection("call_status").document(doc_id_v)
+                            batch.set(doc_ref, {
+                                "chart_no": chart_no,
+                                "name": name,
+                                "alert_date": v_date,
+                                "call_type": "visit_call",
+                                "status": 1,
+                                "updated_at": firestore.SERVER_TIMESTAMP
+                            }, merge=True)
+                            count += 1
+                            if count % 400 == 0:
+                                batch.commit()
+                                batch = db.batch()
+                                
+                if count > 0:
+                    batch.commit()
+                st.success(f"🎉 오늘 이전의 미시행 콜 {count}건이 모두 완료(✅) 처리되었습니다!")
+                try:
+                    st.rerun()
+                except AttributeError:
+                    st.experimental_rerun()
+                    
+            st.markdown("---")
+            
+            # 개별 버튼 리스트 출력
             for item in past_due_alerts:
                 c_type = call_type_map[item["type"]]
                 doc_id = f"{item['chart_no']}_{item['date']}_{c_type}"
