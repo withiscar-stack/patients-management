@@ -197,6 +197,26 @@ with tab2:
     
     st.markdown("### 📅 콜 스케줄 보드 (한국 시간 기준)")
     
+    # --- call_status 데이터 로드 및 캐싱 ---
+    # 성능 최적화를 위해 최근 45일간의 전화 상태 정보를 가져와 사전으로 만듭니다.
+    cutoff_past_45 = (today_obj - timedelta(days=45)).strftime("%Y-%m-%d")
+    call_status_ref = db.collection("call_status").where("alert_date", ">=", cutoff_past_45).stream()
+    call_status_map = {}
+    for doc in call_status_ref:
+        call_status_map[doc.id] = doc.to_dict().get("status", 0)
+        
+    status_symbols = {0: "⬜", 1: "✅", 2: "🚫"}
+    call_type_map = {
+        "내원 해피콜": "visit_happy",
+        "한약 해피콜": "herb_happy",
+        "내원콜 알림": "visit_call"
+    }
+    call_label_map = {
+        "내원 해피콜": "내원해피",
+        "한약 해피콜": "한약해피",
+        "내원콜 알림": "내원콜"
+    }
+
     alerts_by_date = {date: [] for date in timeline_dates}
     past_due_alerts = [] # D-2보다 과거인 오래된 미처리 명단을 담을 별도의 바구니
     
@@ -223,10 +243,15 @@ with tab2:
             "date": next_alert
         }
 
+        # 완료(1) 또는 제외(2)되지 않은 미시행(0) 건만 미처리 보관함으로 이동
+        doc_id = f"{pat['chart_no']}_{next_alert}_visit_happy"
+        current_status = call_status_map.get(doc_id, 0)
+
         if next_alert in alerts_by_date:
             alerts_by_date[next_alert].append(alert_info)
         elif next_alert < timeline_dates[0]:
-            past_due_alerts.append(alert_info)
+            if current_status == 0:
+                past_due_alerts.append(alert_info)
             
     # 2. 한약 처방 해피콜 및 내원콜 (prescriptions 기반)
     cutoff_date = (today_obj - timedelta(days=60)).strftime("%Y-%m-%d")
@@ -250,10 +275,14 @@ with tab2:
                 "detail": f"{dtype}",
                 "date": h_date
             }
+            doc_id_h = f"{chart_no}_{h_date}_herb_happy"
+            status_h = call_status_map.get(doc_id_h, 0)
+            
             if h_date in alerts_by_date:
                 alerts_by_date[h_date].append(h_info)
             elif h_date < timeline_dates[0]:
-                past_due_alerts.append(h_info)
+                if status_h == 0:
+                    past_due_alerts.append(h_info)
                 
         # 내원콜 추가
         if v_date:
@@ -264,10 +293,14 @@ with tab2:
                 "detail": f"{days}일분",
                 "date": v_date
             }
+            doc_id_v = f"{chart_no}_{v_date}_visit_call"
+            status_v = call_status_map.get(doc_id_v, 0)
+            
             if v_date in alerts_by_date:
                 alerts_by_date[v_date].append(v_info)
             elif v_date < timeline_dates[0]:
-                past_due_alerts.append(v_info)
+                if status_v == 0:
+                    past_due_alerts.append(v_info)
 
     cols = st.columns(5)
     labels = ["D-2", "D-1", "✨ TODAY ✨", "D+1", "D+2"]
@@ -282,12 +315,28 @@ with tab2:
                 st.caption(d_str)
             st.markdown("---")
             for item in alerts_by_date[d_str]:
-                if item["type"] == "내원 해피콜":
-                    st.write(f"📞 **{item['name']}**\n(내원 해피콜 - {item['detail']})")
-                elif item["type"] == "한약 해피콜":
-                    st.write(f"🌿 **{item['name']}**\n(한약 해피콜 - {item['detail']})")
-                elif item["type"] == "내원콜 알림":
-                    st.write(f"🏥 **{item['name']}**\n(내원콜 - {item['detail']})")
+                c_type = call_type_map[item["type"]]
+                doc_id = f"{item['chart_no']}_{item['date']}_{c_type}"
+                current_status = call_status_map.get(doc_id, 0)
+                symbol = status_symbols.get(current_status, "⬜")
+                
+                # 버튼을 통해 상태 변경
+                btn_label = f"{symbol} {item['name']}\n({call_label_map[item['type']]} {item['detail']})"
+                
+                if st.button(btn_label, key=f"btn_{doc_id}", use_container_width=True):
+                    next_status = (current_status + 1) % 3
+                    db.collection("call_status").document(doc_id).set({
+                        "chart_no": item['chart_no'],
+                        "name": item['name'],
+                        "alert_date": item['date'],
+                        "call_type": c_type,
+                        "status": next_status,
+                        "updated_at": firestore.SERVER_TIMESTAMP
+                    }, merge=True)
+                    try:
+                        st.rerun()
+                    except AttributeError:
+                        st.experimental_rerun()
                 st.markdown("---")
     
     # 달력 아래쪽에 오래된 미완료 명단 따로 표시
@@ -296,12 +345,28 @@ with tab2:
         past_due_alerts = sorted(past_due_alerts, key=lambda x: x.get('date', ''))
         with st.expander(f"🚨 미처리 콜 알림 ({len(past_due_alerts)}건)"):
             for item in past_due_alerts:
-                if item["type"] == "내원 해피콜":
-                    st.write(f"📞 **{item['name']}** (내원 해피콜 - {item['detail']}) - 예정일: {item['date']}")
-                elif item["type"] == "한약 해피콜":
-                    st.write(f"🌿 **{item['name']}** (한약 해피콜 - {item['detail']}) - 예정일: {item['date']}")
-                elif item["type"] == "내원콜 알림":
-                    st.write(f"🏥 **{item['name']}** (내원콜 - {item['detail']}) - 예정일: {item['date']}")
+                c_type = call_type_map[item["type"]]
+                doc_id = f"{item['chart_no']}_{item['date']}_{c_type}"
+                current_status = call_status_map.get(doc_id, 0)
+                symbol = status_symbols.get(current_status, "⬜")
+                
+                # 미처리 목록용 버튼 (예정일 표시 포함)
+                btn_label = f"{symbol} {item['name']} ({call_label_map[item['type']]} {item['detail']}) - 예정일: {item['date']}"
+                
+                if st.button(btn_label, key=f"past_btn_{doc_id}", use_container_width=True):
+                    next_status = (current_status + 1) % 3
+                    db.collection("call_status").document(doc_id).set({
+                        "chart_no": item['chart_no'],
+                        "name": item['name'],
+                        "alert_date": item['date'],
+                        "call_type": c_type,
+                        "status": next_status,
+                        "updated_at": firestore.SERVER_TIMESTAMP
+                    }, merge=True)
+                    try:
+                        st.rerun()
+                    except AttributeError:
+                        st.experimental_rerun()
 
 # ==========================================
 # 탭 3: 한약 처방 관리
