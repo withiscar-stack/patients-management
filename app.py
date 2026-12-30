@@ -574,6 +574,25 @@ with tab3:
         if not pres_list:
             st.info("💡 등록된 처방 내역이 없습니다.")
         else:
+            # 중복 처방 감지 (같은 차트번호 + 처방일자 또는 같은 차트번호 + 해피콜 예정일)
+            pres_date_counts = {}
+            happy_date_counts = {}
+            for item_p in pres_list:
+                k_pres = (item_p.get("chart_no"), item_p.get("prescription_date"))
+                k_happy = (item_p.get("chart_no"), item_p.get("happy_call_date"))
+                pres_date_counts[k_pres] = pres_date_counts.get(k_pres, 0) + 1
+                if item_p.get("happy_call_date"):
+                    happy_date_counts[k_happy] = happy_date_counts.get(k_happy, 0) + 1
+
+            dup_ids = {
+                item_p["id"]
+                for item_p in pres_list
+                if pres_date_counts.get((item_p.get("chart_no"), item_p.get("prescription_date")), 0) > 1
+                or (item_p.get("happy_call_date") and happy_date_counts.get((item_p.get("chart_no"), item_p.get("happy_call_date")), 0) > 1)
+            }
+            if dup_ids:
+                st.warning(f"⚠️ 중복 입력이 의심되는 처방 내역이 {len(dup_ids)}건 있습니다. 아래 목록에서 **[중복]** 표시된 항목을 열어 수정하거나 삭제해 주세요.")
+
             # 검색 및 필터링
             col_f1, col_f2 = st.columns(2)
             with col_f1:
@@ -585,10 +604,12 @@ with tab3:
             if search_query:
                 filtered_pres = [
                     p for p in filtered_pres 
-                    if search_query.lower() in p.get("name", "").lower()
+                    if search_query.lower() in str(p.get("name") or "").lower() or search_query.lower() in str(p.get("chart_no") or "").lower()
                 ]
             if delivery_filter != "전체":
                 filtered_pres = [p for p in filtered_pres if p.get("delivery_type") == delivery_filter]
+            if dup_ids and st.checkbox("⚠️ 중복 입력된 처방만 보기", value=False, key="pres_only_dup"):
+                filtered_pres = [p for p in filtered_pres if p["id"] in dup_ids]
                 
             st.write(f"검색 결과: 총 {len(filtered_pres)}건")
             
@@ -596,7 +617,8 @@ with tab3:
                 delivery_emoji = "🚚" if p.get("delivery_type") == "배송" else "🏥"
                 
                 # 아코디언 제목
-                expander_title = f"{delivery_emoji} {p.get('prescription_date')} | {p.get('name')} ({p.get('chart_no')}) - {p.get('prescription_days', 15)}일분 | 수령방법: {p.get('delivery_type')}"
+                dup_badge = "⚠️ [중복] " if p["id"] in dup_ids else ""
+                expander_title = f"{dup_badge}{delivery_emoji} {p.get('prescription_date')} | {p.get('name')} ({p.get('chart_no')}) - {p.get('prescription_days', 15)}일분 | 수령방법: {p.get('delivery_type')}"
                 
                 with st.expander(expander_title):
                     col_d1, col_d2 = st.columns(2)
@@ -610,7 +632,21 @@ with tab3:
                         st.markdown(f"**내원콜 예정일:** {p.get('visit_call_date')}")
                         
                     st.markdown("---")
-                    st.markdown("##### ⚙️ 처방 정보 수정")
+                    st.markdown("##### ⚙️ 처방 정보 수정 / 삭제")
+
+                    col_p1, col_p2 = st.columns(2)
+                    with col_p1:
+                        new_name = st.text_input(
+                            "환자명 변경",
+                            value=str(p.get("name") or ""),
+                            key=f"name_input_{p['id']}"
+                        )
+                    with col_p2:
+                        new_chart_no = st.text_input(
+                            "차트번호 변경",
+                            value=str(p.get("chart_no") or ""),
+                            key=f"chart_input_{p['id']}"
+                        )
                     
                     col_e1, col_e2, col_e3 = st.columns(3)
                     with col_e1:
@@ -634,7 +670,16 @@ with tab3:
                             key=f"date_select_{p['id']}"
                         )
                         
-                    if st.button("💾 처방 정보 수정 저장", key=f"save_btn_{p['id']}", use_container_width=True):
+                    col_b1, col_b2 = st.columns([3, 1])
+                    with col_b1:
+                        save_clicked = st.button("💾 처방 정보 수정 저장", key=f"save_btn_{p['id']}", type="primary", use_container_width=True)
+                    with col_b2:
+                        delete_clicked = st.button("🗑️ 처방 삭제", key=f"delete_btn_{p['id']}", use_container_width=True)
+
+                    if save_clicked:
+                        if not new_name.strip() or not new_chart_no.strip():
+                            st.error("❌ 환자명과 차트번호는 비워둘 수 없습니다.")
+                            st.stop()
                         try:
                             # 날짜 정보 재계산
                             if new_delivery == "배송":
@@ -648,6 +693,8 @@ with tab3:
                                 new_visit_date -= timedelta(days=1)
                                 
                             db.collection("prescriptions").document(p["id"]).update({
+                                "name": new_name.strip(),
+                                "chart_no": new_chart_no.strip(),
                                 "delivery_type": new_delivery,
                                 "prescription_days": int(new_days),
                                 "prescription_date": new_date_val.strftime("%Y-%m-%d"),
@@ -662,7 +709,7 @@ with tab3:
                         except Exception as e:
                             st.error(f"수정 저장 중 오류 발생: {e}")
 
-                    if st.button("🗑️ 이 처방 삭제", key=f"delete_btn_{p['id']}", use_container_width=True):
+                    if delete_clicked:
                         try:
                             db.collection("prescriptions").document(p["id"]).delete()
                             st.success("처방 내역이 삭제되었습니다.")
