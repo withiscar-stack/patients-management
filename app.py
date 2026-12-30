@@ -240,7 +240,8 @@ with tab2:
             "name": pat["name"],
             "chart_no": pat["chart_no"],
             "detail": "3일차" if pat.get("notification_stage") == 0 else "7일차",
-            "date": next_alert
+            "date": next_alert,
+            "source_id": doc.id
         }
 
         # 완료(1) 또는 제외(2)되지 않은 미시행(0) 건만 미처리 보관함으로 이동
@@ -273,7 +274,8 @@ with tab2:
                 "name": name,
                 "chart_no": chart_no,
                 "detail": f"{dtype}",
-                "date": h_date
+                "date": h_date,
+                "source_id": doc.id
             }
             doc_id_h = f"{chart_no}_{h_date}_herb_happy"
             status_h = call_status_map.get(doc_id_h, 0)
@@ -291,7 +293,8 @@ with tab2:
                 "name": name,
                 "chart_no": chart_no,
                 "detail": f"{days}일분",
-                "date": v_date
+                "date": v_date,
+                "source_id": doc.id
             }
             doc_id_v = f"{chart_no}_{v_date}_visit_call"
             status_v = call_status_map.get(doc_id_v, 0)
@@ -314,7 +317,7 @@ with tab2:
                 st.markdown(f"**{labels[idx]}**")
                 st.caption(d_str)
             st.markdown("---")
-            for item in alerts_by_date[d_str]:
+            for item_idx, item in enumerate(alerts_by_date[d_str]):
                 c_type = call_type_map[item["type"]]
                 doc_id = f"{item['chart_no']}_{item['date']}_{c_type}"
                 current_status = call_status_map.get(doc_id, 0)
@@ -323,7 +326,8 @@ with tab2:
                 # 버튼을 통해 상태 변경
                 btn_label = f"{symbol} {item['name']}\n({call_label_map[item['type']]} {item['detail']})"
                 
-                if st.button(btn_label, key=f"btn_{doc_id}", use_container_width=True):
+                btn_key = f"btn_{d_str}_{doc_id}_{item.get('source_id', '')}_{item_idx}"
+                if st.button(btn_label, key=btn_key, use_container_width=True):
                     next_status = (current_status + 1) % 3
                     db.collection("call_status").document(doc_id).set({
                         "chart_no": item['chart_no'],
@@ -427,7 +431,7 @@ with tab2:
             st.markdown("---")
             
             # 개별 버튼 리스트 출력
-            for item in past_due_alerts:
+            for item_idx, item in enumerate(past_due_alerts):
                 c_type = call_type_map[item["type"]]
                 doc_id = f"{item['chart_no']}_{item['date']}_{c_type}"
                 current_status = call_status_map.get(doc_id, 0)
@@ -436,7 +440,8 @@ with tab2:
                 # 미처리 목록용 버튼 (예정일 표시 포함)
                 btn_label = f"{symbol} {item['name']} ({call_label_map[item['type']]} {item['detail']}) - 예정일: {item['date']}"
                 
-                if st.button(btn_label, key=f"past_btn_{doc_id}", use_container_width=True):
+                past_btn_key = f"past_btn_{doc_id}_{item.get('source_id', '')}_{item_idx}"
+                if st.button(btn_label, key=past_btn_key, use_container_width=True):
                     next_status = (current_status + 1) % 3
                     db.collection("call_status").document(doc_id).set({
                         "chart_no": item['chart_no'],
@@ -612,20 +617,20 @@ with tab3:
                         new_delivery = st.selectbox(
                             "수령 방법 변경", 
                             ["배송", "내원수령"], 
-                            index=["배송", "내원수령"].index(p.get("delivery_type", "배송")), 
+                            index=["배송", "내원수령"].index(p.get("delivery_type", "배송")) if p.get("delivery_type", "배송") in ["배송", "내원수령"] else 0, 
                             key=f"delivery_select_{p['id']}"
                         )
                     with col_e2:
                         new_days = st.number_input(
                             "처방일수 변경", 
                             min_value=1, 
-                            value=int(p.get("prescription_days", 15)), 
+                            value=max(1, int(p.get("prescription_days") or 15)), 
                             key=f"days_select_{p['id']}"
                         )
                     with col_e3:
                         new_date_val = st.date_input(
                             "처방일자 변경", 
-                            value=datetime.strptime(p.get("prescription_date"), "%Y-%m-%d").date(), 
+                            value=parse_date(p.get("prescription_date")).date() if p.get("prescription_date") else datetime.now(KST).date(), 
                             key=f"date_select_{p['id']}"
                         )
                         
@@ -656,3 +661,14 @@ with tab3:
                                 st.experimental_rerun()
                         except Exception as e:
                             st.error(f"수정 저장 중 오류 발생: {e}")
+
+                    if st.button("🗑️ 이 처방 삭제", key=f"delete_btn_{p['id']}", use_container_width=True):
+                        try:
+                            db.collection("prescriptions").document(p["id"]).delete()
+                            st.success("처방 내역이 삭제되었습니다.")
+                            try:
+                                st.rerun()
+                            except AttributeError:
+                                st.experimental_rerun()
+                        except Exception as e:
+                            st.error(f"삭제 중 오류 발생: {e}")
